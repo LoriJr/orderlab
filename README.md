@@ -100,7 +100,7 @@ O Compose fica na raiz do OrderLab e usa imagens publicadas; os blocos `build` e
 | `monitoring/prometheus.yml` | Coleta das métricas |
 | `monitoring/grafana/datasources.yml` | Provisiona a fonte Prometheus |
 
-Em cada aplicação, `Dockerfile`, `pom.xml` e `src` devem estar na raiz do contexto correspondente. Os dois YAMLs de monitoramento devem ser arquivos, não diretórios.
+No simulador, `Dockerfile`, `pom.xml` e `src` devem estar na raiz do contexto. No OrderLab, a raiz contém o `Dockerfile`, o `pom.xml` que reúne os módulos e as pastas `orderlab-core` e `orderlab-api`, cada uma com seu `pom.xml` e `src`. Os dois YAMLs de monitoramento devem ser arquivos, não diretórios.
 
 ### 2. Variáveis locais
 
@@ -122,7 +122,7 @@ Em banco existente, preserve as credenciais originais: mudar o `.env` não alter
 
 ### 3. Banco de dados: condição para a primeira execução
 
-O esquema é criado pelo Flyway na inicialização da API: as migrações `V1` a `V4` (`src/main/resources/db/migration`) são aplicadas automaticamente em um volume vazio. Em seguida, `spring.jpa.hibernate.ddl-auto: validate` confere se as tabelas correspondem às entidades, sem criá-las nem alterá-las.
+O esquema é criado pelo Flyway na inicialização da API: as migrações `V1` a `V4` (`orderlab-api/src/main/resources/db/migration`) são aplicadas automaticamente em um volume vazio. Em seguida, `spring.jpa.hibernate.ddl-auto: validate` confere se as tabelas correspondem às entidades, sem criá-las nem alterá-las.
 
 Um volume vazio, portanto, não exige preparação manual: basta subir o ambiente. O Compose cria apenas o usuário de monitoramento do exporter (`docker/postgres/init`). Não substitua `validate` por `create` sobre um banco com dados.
 
@@ -139,7 +139,7 @@ docker push loujrdocker/orderlab-app:0.2.1
 docker image inspect loujrdocker/orderlab-app:0.2.1 --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
 ```
 
-Depois, atualize a tag no `docker-compose.yaml` e faça commit. Nunca sobrescreva uma tag já usada em medições. Alterações fora de `pom.xml` e `src/` (README, `.env`, Compose) não mudam as imagens e não exigem nova versão.
+Depois, atualize a tag no `docker-compose.yaml` e faça commit. Nunca sobrescreva uma tag já usada em medições. Alterações fora do `Dockerfile`, dos `pom.xml` e das pastas `src/` (README, `.env`, Compose) não mudam as imagens e não exigem nova versão.
 
 Os Dockerfiles compilam o JAR com Maven 3.9/JDK 21 e executam com JRE 21. A construção usa `-DskipTests`: não executa os testes, mas compila o código de teste.
 
@@ -297,10 +297,11 @@ Como alternativa, mantenha apenas o PostgreSQL em Docker e execute as duas aplic
 docker compose stop orderlab notification-simulator prometheus grafana
 docker compose up -d orderlab-db
 chmod +x mvnw
-./mvnw spring-boot:run
+./mvnw -pl orderlab-api -am install -DskipTests
+./mvnw -pl orderlab-api spring-boot:run
 ```
 
-Inicie também o simulador conforme seu README. No PowerShell, use `.\mvnw.cmd spring-boot:run`. O YAML local usa banco em `localhost:5432` e simulador em `localhost:9091`. A coleta Prometheus incluída aponta para nomes Docker e não atende automaticamente aplicações locais.
+Inicie também o simulador conforme seu README. No PowerShell, use `.\mvnw.cmd` com os mesmos argumentos. O YAML local usa banco em `localhost:5432` e simulador em `localhost:9091`. A coleta Prometheus incluída aponta para nomes Docker e não atende automaticamente aplicações locais.
 
 ## Diagnóstico
 

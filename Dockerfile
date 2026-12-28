@@ -3,15 +3,20 @@ FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /app
 
 COPY pom.xml .
-COPY src ./src
+COPY orderlab-core ./orderlab-core
+COPY orderlab-api ./orderlab-api
 
-RUN mvn -B clean package -DskipTests
+RUN mvn -B -pl orderlab-api -am clean package -DskipTests
 
 
 FROM eclipse-temurin:21-jre
 
 WORKDIR /app
 
-COPY --from=build /app/target/*.jar app.jar
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /app/orderlab-api/target/*.jar app.jar
 
 ENTRYPOINT ["java", "-jar", "app.jar"]

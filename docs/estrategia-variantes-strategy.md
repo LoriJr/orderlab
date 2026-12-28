@@ -209,8 +209,8 @@ perfil não é ativado.
 
 - [`README.md`](../README.md) — *Estratégia de variantes*, *Fluxo implementado*, *Prometheus e Grafana*.
 - Javadoc de `com.viratech.dispatch.NotificationDispatcher` — contrato e topologia por variante.
-- `src/test/java/com/viratech/integration/` — `OrderlabPostgresContainer`, `PostgresTestbase`,
+- `orderlab-api/src/test/java/com/viratech/integration/` — `OrderlabPostgresContainer`, `PostgresTestbase`,
   `PostgresMigrationsTest`, `VariantAFunctionalEquivalenceTest`,
   `VariantBFunctionalEquivalenceTest`, `NotificationWorkerIntegrationTest`.
-- `src/main/java/com/viratech/worker/` — `NotificationWorker` e `NotificationTaskClaimer` (Variante B).
+- `orderlab-core/src/main/java/com/viratech/worker/` — `NotificationWorker` e `NotificationTaskClaimer` (Variante B).
 - Piloto de carga (k6) A/B/C — protocolo de coleta de desempenho do estudo.

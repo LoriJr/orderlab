@@ -5,6 +5,7 @@ WORKDIR /app
 COPY pom.xml .
 COPY orderlab-core ./orderlab-core
 COPY orderlab-api ./orderlab-api
+COPY notification-service ./notification-service
 
 RUN mvn -B -pl orderlab-api -am clean package -DskipTests
 

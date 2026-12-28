@@ -2,7 +2,7 @@ server:
   port: 9090
 
 orderlab:
-  # A (sincrona) ou B (worker em segundo plano). No Compose: ORDERLAB_VARIANT.
+  # A (sincrona), B (worker em segundo plano) ou C (notification-service). No Compose: ORDERLAB_VARIANT.
   variant: A
 
   # Variantes B e C: limite de envios simultaneos e busca de tarefas no banco.

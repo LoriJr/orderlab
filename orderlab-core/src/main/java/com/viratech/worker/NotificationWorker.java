@@ -7,7 +7,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
@@ -36,10 +36,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>Recuperacao: se o processo cair com tarefas em envio, elas ficam PROCESSING e
  * sao reservadas de novo quando a reserva vence ({@code orderlab.worker.lease-timeout-ms}).
+ *
+ * <p>Ativacao: na API, so com {@code orderlab.variant=B}; na Variante C, so no processo
+ * com {@code orderlab.role=notification-service}. Assim ha um unico worker por variante.
+ * A variante e aceita em maiuscula ou minuscula, como nos dispatchers da API.
  */
 @Slf4j
 @Component
-@ConditionalOnProperty(prefix = "orderlab", name = "variant", havingValue = "B")
+@ConditionalOnExpression("'${orderlab.variant:A}'.equalsIgnoreCase('B') or '${orderlab.role:api}' == 'notification-service'")
 public class NotificationWorker implements SmartLifecycle {
 
     private final NotificationTaskClaimer claimer;

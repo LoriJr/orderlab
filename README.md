@@ -10,7 +10,7 @@ A Variante A implementa a criação de pedidos com uma tentativa síncrona de no
 | --- | --- | --- |
 | A | Monólito com tentativa síncrona | Implementada; piloto de carga concluído |
 | B | Processamento assíncrono persistido no mesmo processo | Implementada; piloto de carga pendente |
-| C | Processamento assíncrono em serviço separado | Implementada; imagens `0.3.0` e piloto de carga pendentes |
+| C | Processamento assíncrono em serviço separado | Implementada; imagens `0.3.0` publicadas; piloto de carga pendente |
 
 A comparação A × B avaliará a assincronia; B × C avaliará a extração com recursos e concorrência controlados. O estudo não pressupõe vantagem de microsserviços. O banco compartilhado planejado para C continuará sendo uma dependência comum.
 
@@ -175,7 +175,7 @@ Na rede Docker, a API usa `orderlab-db:5432` e `http://notification-simulator:90
 
 ### 6. Iniciar a Variante C
 
-A C usa os dois arquivos do Compose, exige `NOTIFICATION_DB_PASSWORD` no `.env` e começa com o volume do banco vazio. As imagens `0.3.0` precisam estar publicadas ou construídas localmente. Atenção: o `down -v` apaga os dados do banco, do Prometheus e do Grafana.
+A C usa os dois arquivos do Compose, exige `NOTIFICATION_DB_PASSWORD` no `.env` e começa com o volume do banco vazio. As imagens `0.3.0` estão publicadas; basta baixá-las. Atenção: o `down -v` apaga os dados do banco, do Prometheus e do Grafana.
 
 ```bash
 docker compose -f docker-compose.yaml -f docker-compose.variante-c.yaml down -v

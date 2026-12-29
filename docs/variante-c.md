@@ -14,7 +14,7 @@ subir, conferir e encerrar o ambiente, e o que já foi testado.
 | --- | --- |
 | Código, testes, imagem do serviço e Compose | Implementados |
 | Teste com os contêineres reais, sem carga (R1 a R11) | Aprovado em 28/12/2026 |
-| Imagens `0.3.0` da API e do serviço | A publicar, depois do merge na `main` |
+| Imagens `0.3.0` da API e do serviço | Publicadas, construídas do commit `103f571` (tag `variante-c-0.3.0`) |
 | Piloto de carga | Pendente |
 
 Este documento descreve a construção. Ainda não há resultado de desempenho da C.
@@ -130,7 +130,7 @@ NOTIFICATION_DB_PASSWORD=defina_mais_uma_senha_local
 
 ### 6.2 Subir
 
-As imagens `0.3.0` precisam estar publicadas ou construídas localmente. Se houver um ambiente anterior,
+As imagens `0.3.0` estão publicadas e são baixadas no primeiro uso. Se houver um ambiente anterior,
 apague-o com os volumes. **O `-v` apaga os dados do banco, do Prometheus e do Grafana**; guarde antes
 o que for necessário.
 

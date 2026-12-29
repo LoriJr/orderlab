@@ -1,0 +1,109 @@
+# Variante C: usar junto com o docker-compose.yaml, que nao muda.
+#   docker compose -f docker-compose.yaml -f docker-compose.variante-c.yaml up -d --wait
+# Exige volume vazio: o usuario do notification-service so e criado na primeira
+# inicializacao do banco, e a migration V5 so concede as permissoes se ele existir.
+services:
+  orderlab-db:
+    environment:
+      NOTIFICATION_DB_PASSWORD: "${NOTIFICATION_DB_PASSWORD:?Defina NOTIFICATION_DB_PASSWORD}"
+
+    volumes:
+      - type: bind
+        source: ./docker/postgres/init/02-create-notification-user.sh
+        target: /docker-entrypoint-initdb.d/02-create-notification-user.sh
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # API + notification-service somam o limite da API na Variante B:
+  # 1 CPU, 1 GiB, heap de 512 MiB e 10 conexoes com o banco.
+  orderlab:
+    image: loujrdocker/orderlab-app:0.3.0
+
+    cpus: "0.5"
+    mem_limit: 640m
+    memswap_limit: 640m
+
+    environment:
+      ORDERLAB_VARIANT: C
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "5"
+      JAVA_TOOL_OPTIONS: "-Xms160m -Xmx320m"
+
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - --fail
+        - --silent
+        - --show-error
+        - --max-time
+        - "3"
+        - http://localhost:9090/actuator/health
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  notification-service:
+    image: loujrdocker/notification-service:0.3.0
+    container_name: notification-service
+
+    cpus: "0.5"
+    mem_limit: 384m
+    memswap_limit: 384m
+
+#    build:
+#      context: .
+#      dockerfile: notification-service/Dockerfile
+
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://orderlab-db:5432/${POSTGRES_DB}
+      SPRING_DATASOURCE_USERNAME: notification_service
+      SPRING_DATASOURCE_PASSWORD: "${NOTIFICATION_DB_PASSWORD:?Defina NOTIFICATION_DB_PASSWORD}"
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "5"
+      NOTIFICATION_SIMULATOR_BASE_URL: http://notification-simulator:9091
+      ORDERLAB_WORKER_CONCURRENCY: ${ORDERLAB_WORKER_CONCURRENCY:-16}
+      ORDERLAB_RETRY_MAX_ATTEMPTS: ${ORDERLAB_RETRY_MAX_ATTEMPTS:-5}
+      ORDERLAB_NOTIFICATION_CPU_WORK_ITERATIONS: ${ORDERLAB_NOTIFICATION_CPU_WORK_ITERATIONS:-0}
+      JAVA_TOOL_OPTIONS: "-Xms96m -Xmx192m"
+
+    ports:
+      - "127.0.0.1:9093:9093"
+    networks:
+      - orderlab-network
+
+    # Acima dos 10 s que o worker espera pelos envios em curso (R11).
+    stop_grace_period: 15s
+
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - --fail
+        - --silent
+        - --show-error
+        - --max-time
+        - "3"
+        - http://localhost:9093/actuator/health
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+    # A API cria e migra as tabelas; o servico so valida o esquema.
+    depends_on:
+      orderlab:
+        condition: service_healthy
+      notification-simulator:
+        condition: service_healthy
+
+  prometheus:
+    volumes:
+      - type: bind
+        source: ./monitoring/prometheus-variante-c.yml
+        target: /etc/prometheus/prometheus.yml
+        read_only: true
+        bind:
+          create_host_path: false

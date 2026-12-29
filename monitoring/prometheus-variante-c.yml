@@ -1,0 +1,29 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+
+scrape_configs:
+  - job_name: orderlab
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - orderlab:9090
+
+  - job_name: notification-simulator
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - notification-simulator:9091
+
+  - job_name: postgres
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - postgres-exporter:9187
+
+  # Variante C: worker de notificacoes em processo proprio.
+  - job_name: notification-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - notification-service:9093

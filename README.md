@@ -136,7 +136,7 @@ Um volume vazio, portanto, não exige preparação manual: basta subir o ambient
 
 ### 4. Construir as imagens
 
-Encerre as aplicações no IntelliJ para liberar as portas. O Compose usa imagens publicadas com versão fixa (`loujrdocker/orderlab-app:0.2.0`, que atende às variantes A e B, e `loujrdocker/notification-simulator-app:0.1.1`; os pilotos da Variante A usaram `orderlab-app:0.1.3`); para apenas executar, basta baixá-las. Para gerar uma nova versão após alterar código, construa a partir de um commit limpo, com uma tag nova e o commit gravado na imagem:
+Encerre as aplicações no IntelliJ para liberar as portas. O Compose usa imagens publicadas com versão fixa (`loujrdocker/orderlab-app:0.3.0`, que atende às variantes A, B e C, e `loujrdocker/notification-simulator-app:0.1.1`; os pilotos da Variante A usaram `orderlab-app:0.1.3`, e os da B, `orderlab-app:0.2.0`); para apenas executar, basta baixá-las. Para gerar uma nova versão após alterar código, construa a partir de um commit limpo, com uma tag nova e o commit gravado na imagem:
 
 ```bash
 docker compose config --quiet

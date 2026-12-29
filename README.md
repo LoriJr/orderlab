@@ -4,13 +4,13 @@ API experimental de pedidos e notificações para o TCC «Evolução de monólit
 
 ## Estágio atual
 
-A Variante A implementa a criação de pedidos com uma tentativa síncrona de notificação, as consultas de pedidos e a consulta do estado da notificação. A Variante B, implementada no mesmo código, processa a notificação em segundo plano no mesmo processo, com nova tentativa e recuperação. O ambiente integrado inclui PostgreSQL, simulador HTTP, Prometheus e Grafana. As execuções realizadas até aqui são pilotos de preparação (pilotos da Variante A concluídos entre 11 e 15/12/2026); não constituem a coleta oficial do estudo.
+A Variante A implementa a criação de pedidos com uma tentativa síncrona de notificação, as consultas de pedidos e a consulta do estado da notificação. A Variante B, implementada no mesmo código, processa a notificação em segundo plano no mesmo processo, com nova tentativa e recuperação. A Variante C, também implementada, executa esse mesmo processamento em um processo separado, o `notification-service`. O ambiente integrado inclui PostgreSQL, simulador HTTP, Prometheus e Grafana. As execuções realizadas até aqui são pilotos de preparação (pilotos da Variante A concluídos entre 11 e 15/12/2026); não constituem a coleta oficial do estudo.
 
 | Variante | Organização | Situação |
 | --- | --- | --- |
 | A | Monólito com tentativa síncrona | Implementada; piloto de carga concluído |
 | B | Processamento assíncrono persistido no mesmo processo | Implementada; piloto de carga pendente |
-| C | Processamento assíncrono em serviço separado | Planejada |
+| C | Processamento assíncrono em serviço separado | Implementada; imagens `0.3.0` e piloto de carga pendentes |
 
 A comparação A × B avaliará a assincronia; B × C avaliará a extração com recursos e concorrência controlados. O estudo não pressupõe vantagem de microsserviços. O banco compartilhado planejado para C continuará sendo uma dependência comum.
 
@@ -18,7 +18,7 @@ A comparação A × B avaliará a assincronia; B × C avaliará a extração com
 
 Java 21, Spring Boot 4.1.1, Web MVC, Validation, Data JPA, PostgreSQL 18, Lombok, Actuator, Micrometer Prometheus, Maven, Docker Compose e Buildx/Bake.
 
-O pacote base é `com.viratech`, organizado em `clients`, `controllers`, `dtos`, `enums`, `mappers`, `models`, `repositories` e `services`. A organização atual é em camadas; não há pacotes de módulos de negócio separados.
+O pacote base é `com.viratech`, organizado em `clients`, `controllers`, `dtos`, `enums`, `mappers`, `models`, `repositories` e `services`. A organização atual é em camadas; não há pacotes de módulos de negócio separados. O código está dividido em três módulos Maven: `orderlab-core` (processamento da notificação), `orderlab-api` (pedidos, usado em A, B e C) e `notification-service` (só na C).
 
 | Entidade | Responsabilidade |
 | --- | --- |
@@ -54,7 +54,7 @@ A implementação concreta em uso é escolhida em tempo de inicialização pela 
 | --- | --- | --- |
 | A | `SynchronousNotificationDispatcher` | `@ConditionalOnProperty(..., havingValue = "A", matchIfMissing = true)` |
 | B | `BackgroundNotificationDispatcher` e `NotificationWorker` (mesmo processo) | mesma propriedade, `havingValue = "B"` |
-| C (planejada) | dispatcher que delega a serviço separado | mesma propriedade, `havingValue = "C"` |
+| C | `ExternalNotificationDispatcher` na API e `NotificationWorker` no `notification-service` | mesma propriedade, `havingValue = "C"` |
 
 ### Variante A — estado atual
 
@@ -64,6 +64,7 @@ A Variante A é **conservadora de comportamento**: `SynchronousNotificationDispa
 
 - **Variante B (implementada):** `BackgroundNotificationDispatcher` não processa nada no caminho da requisição; a tarefa `PENDING` gravada com o pedido é a fila. O `NotificationWorker`, no mesmo processo, reserva as tarefas no banco (`FOR UPDATE SKIP LOCKED`), envia com até `orderlab.worker.concurrency` envios simultâneos e, em caso de falha, agenda nova tentativa (`NotificationRetryPolicy`). O `OrderService` e o fluxo da Variante A permanecem inalterados. Detalhes em [`docs/variante-b.md`](docs/variante-b.md).
 - **Variante C:** na ponta da API, o dispatcher passaria apenas a *entregar* a tarefa (publicar em um *broker* ou, no padrão *outbox*, nenhum trabalho — a própria linha `PENDING` já é a fila consumida por um worker separado). O padrão mantém o `OrderService` estável, mas é preciso registrar uma limitação: a extração em microsserviço é, essencialmente, uma **mudança de topologia de implantação** (deployable separado, transporte entre processos, confiabilidade distribuída e observabilidade trans-processo), que o Strategy por si só não resolve — ele apenas deixa o ponto de troca limpo. Além disso, o contrato atual `dispatch(Long taskId)` pressupõe que o worker consiga reidratar a tarefa pelo identificador (banco compartilhado / leitura comum); uma Variante C com banco próprio exigiria enriquecer a mensagem com o payload.
+- **Variante C (implementada):** das opções acima, foi adotada a segunda. `ExternalNotificationDispatcher` não processa nada; a própria linha `PENDING` é a fila, consumida pelo mesmo `NotificationWorker` da B, agora no `notification-service`. O banco é compartilhado, e o serviço usa um usuário restrito, só com leitura e atualização de `notification_tasks`. Detalhes em [`docs/variante-c.md`](docs/variante-c.md).
 
 > Em resumo: o Strategy cobre a **seleção da estratégia de despacho na API** para A, B e C; a Variante C traz preocupações adicionais de sistemas distribuídos que serão tratadas na sua implementação, sem reintroduzir acoplamento no fluxo de pedidos.
 
@@ -76,7 +77,7 @@ A Variante A é **conservadora de comportamento**: `SynchronousNotificationDispa
 5. Registrar `COMPLETED` ou `FAILED` conforme o resultado observado pelo cliente.
 6. Retornar `201 Created` com os dados do pedido quando a criação e o tratamento da tentativa terminarem normalmente, inclusive nas falhas de comunicação tratadas.
 
-A resposta do POST não inclui o estado da tarefa; ele é consultado em `GET /api/v1/orders/{id}/notification`. Não há retry automático na Variante A. Interrupções podem deixar tarefas intermediárias sem recuperação automática. Na Variante B, os passos 4 e 5 ocorrem no worker, depois da resposta: falhas voltam a `PENDING` com nova tentativa agendada (até 5 tentativas) e tarefas interrompidas em `PROCESSING` são recuperadas após 60 s. O cliente usa timeout de conexão de 2000 ms e de leitura de 5000 ms; timeout não cancela necessariamente o processamento remoto.
+A resposta do POST não inclui o estado da tarefa; ele é consultado em `GET /api/v1/orders/{id}/notification`. Não há retry automático na Variante A. Interrupções podem deixar tarefas intermediárias sem recuperação automática. Na Variante B, os passos 4 e 5 ocorrem no worker, depois da resposta: falhas voltam a `PENDING` com nova tentativa agendada (até 5 tentativas) e tarefas interrompidas em `PROCESSING` são recuperadas após 60 s. Na Variante C vale o mesmo, com o worker no `notification-service`. O limite de 5 tentativas é o padrão; com `ORDERLAB_RETRY_MAX_ATTEMPTS=6` no `.env`, valor do protocolo, são 6. O cliente usa timeout de conexão de 2000 ms e de leitura de 5000 ms; timeout não cancela necessariamente o processamento remoto.
 
 ## Execução integrada com Docker Compose
 
@@ -95,12 +96,15 @@ O Compose fica na raiz do OrderLab e usa imagens publicadas; os blocos `build` e
 | Arquivo relativo à pasta do OrderLab | Função |
 | --- | --- |
 | `docker-compose.yaml` | Orquestra os cinco serviços |
+| `docker-compose.variante-c.yaml` | Acrescenta o `notification-service` (só na Variante C) |
 | `Dockerfile` | Compila e executa o OrderLab |
+| `notification-service/Dockerfile` | Compila e executa o `notification-service` (só na Variante C) |
 | `../notification-simulator/Dockerfile` | Compila e executa o simulador |
 | `monitoring/prometheus.yml` | Coleta das métricas |
+| `monitoring/prometheus-variante-c.yml` | Coleta das métricas na Variante C, com o `notification-service` |
 | `monitoring/grafana/datasources.yml` | Provisiona a fonte Prometheus |
 
-No simulador, `Dockerfile`, `pom.xml` e `src` devem estar na raiz do contexto. No OrderLab, a raiz contém o `Dockerfile`, o `pom.xml` que reúne os módulos e as pastas `orderlab-core` e `orderlab-api`, cada uma com seu `pom.xml` e `src`. Os dois YAMLs de monitoramento devem ser arquivos, não diretórios.
+No simulador, `Dockerfile`, `pom.xml` e `src` devem estar na raiz do contexto. No OrderLab, a raiz contém o `Dockerfile`, o `pom.xml` que reúne os módulos e as pastas `orderlab-core`, `orderlab-api` e `notification-service`, cada uma com seu `pom.xml` e `src`. Os dois YAMLs de monitoramento devem ser arquivos, não diretórios.
 
 ### 2. Variáveis locais
 
@@ -116,15 +120,19 @@ SIMULATOR_FAIL_ENABLED=false
 ORDERLAB_VARIANT=A
 ORDERLAB_WORKER_CONCURRENCY=16
 ORDERLAB_NOTIFICATION_CPU_WORK_ITERATIONS=0
+ORDERLAB_RETRY_MAX_ATTEMPTS=6
+POSTGRES_EXPORTER_PASSWORD=defina_a_senha_do_exporter
+# só na Variante C
+NOTIFICATION_DB_PASSWORD=defina_a_senha_do_servico
 ```
 
 Em banco existente, preserve as credenciais originais: mudar o `.env` não altera usuários de um volume já inicializado. Não versione senhas reais: o `.env` fica fora do Git (`.gitignore`). O `.env.example` ainda contém placeholders e não inclui Grafana e cenários; use o exemplo completo acima ao preencher seu `.env`.
 
 ### 3. Banco de dados: condição para a primeira execução
 
-O esquema é criado pelo Flyway na inicialização da API: as migrações `V1` a `V4` (`orderlab-api/src/main/resources/db/migration`) são aplicadas automaticamente em um volume vazio. Em seguida, `spring.jpa.hibernate.ddl-auto: validate` confere se as tabelas correspondem às entidades, sem criá-las nem alterá-las.
+O esquema é criado pelo Flyway na inicialização da API: as migrações `V1` a `V4` (`orderlab-api/src/main/resources/db/migration`) são aplicadas automaticamente em um volume vazio. A partir da imagem `0.3.0`, também a `V5`, que concede as permissões do `notification-service` e não faz nada em A e B. Em seguida, `spring.jpa.hibernate.ddl-auto: validate` confere se as tabelas correspondem às entidades, sem criá-las nem alterá-las.
 
-Um volume vazio, portanto, não exige preparação manual: basta subir o ambiente. O Compose cria apenas o usuário de monitoramento do exporter (`docker/postgres/init`). Não substitua `validate` por `create` sobre um banco com dados.
+Um volume vazio, portanto, não exige preparação manual: basta subir o ambiente. O Compose cria apenas o usuário de monitoramento do exporter (`docker/postgres/init`). Na Variante C, cria também o usuário restrito do `notification-service`, e só com o volume vazio: um volume criado para A ou B não serve para a C. Não substitua `validate` por `create` sobre um banco com dados.
 
 ### 4. Construir as imagens
 
@@ -139,7 +147,7 @@ docker push loujrdocker/orderlab-app:0.2.1
 docker image inspect loujrdocker/orderlab-app:0.2.1 --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
 ```
 
-Depois, atualize a tag no `docker-compose.yaml` e faça commit. Nunca sobrescreva uma tag já usada em medições. Alterações fora do `Dockerfile`, dos `pom.xml` e das pastas `src/` (README, `.env`, Compose) não mudam as imagens e não exigem nova versão.
+Depois, atualize a tag no `docker-compose.yaml` e faça commit. Nunca sobrescreva uma tag já usada em medições. A Variante C usa as imagens `loujrdocker/orderlab-app:0.3.0` e `loujrdocker/notification-service:0.3.0`, construídas do mesmo commit; a segunda usa `-f notification-service/Dockerfile`, também a partir da raiz. Alterações fora do `Dockerfile`, dos `pom.xml` e das pastas `src/` (README, `.env`, Compose) não mudam as imagens e não exigem nova versão.
 
 Os Dockerfiles compilam o JAR com Maven 3.9/JDK 21 e executam com JRE 21. A construção usa `-DskipTests`: não executa os testes, mas compila o código de teste.
 
@@ -164,6 +172,19 @@ docker compose logs -f orderlab notification-simulator
 | PostgreSQL | localhost:5432 |
 
 Na rede Docker, a API usa `orderlab-db:5432` e `http://notification-simulator:9091`. O Grafana usa `http://prometheus:9090`. As variáveis do Compose sobrescrevem os endereços locais do `application.yaml`.
+
+### 6. Iniciar a Variante C
+
+A C usa os dois arquivos do Compose, exige `NOTIFICATION_DB_PASSWORD` no `.env` e começa com o volume do banco vazio. As imagens `0.3.0` precisam estar publicadas ou construídas localmente. Atenção: o `down -v` apaga os dados do banco, do Prometheus e do Grafana.
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.variante-c.yaml down -v
+docker compose -f docker-compose.yaml -f docker-compose.variante-c.yaml up -d --wait
+curl -s localhost:9090/actuator/info
+curl -s localhost:9093/actuator/info
+```
+
+Os dois endereços devem mostrar a variante `C` e os mesmos parâmetros. O `notification-service` fica em http://localhost:9093. Antes de voltar para A ou B, encerre a C com os dois arquivos (ver *Rotina de operação*). Conferência completa em [`docs/variante-c.md`](docs/variante-c.md).
 
 ## API e verificação funcional
 
@@ -205,8 +226,9 @@ Cada serviço expõe um meio próprio de confirmar que subiu saudável. As porta
 | Prometheus | http://localhost:9092/-/healthy e `/-/ready` | — | — |
 | Grafana | http://localhost:3000/api/health | — | — |
 | postgres-exporter | — | http://localhost:9187/metrics | `postgres` |
+| notification-service (só na C) | http://localhost:9093/actuator/health | http://localhost:9093/actuator/prometheus | `notification-service` |
 
-O OrderLab também expõe http://localhost:9090/actuator/info com a variante e os parâmetros em execução (`variant`, `worker-concurrency`, `retry-max-attempts`, `cpu-work-iterations`). Na Variante B, o worker publica as métricas `orderlab_worker_inflight`, `orderlab_worker_concurrency`, `orderlab_worker_claimed_total` e `orderlab_worker_errors_total`.
+O OrderLab também expõe http://localhost:9090/actuator/info com a variante e os parâmetros em execução (`variant`, `worker-concurrency`, `retry-max-attempts`, `cpu-work-iterations`). Na Variante B, o worker publica as métricas `orderlab_worker_inflight`, `orderlab_worker_concurrency`, `orderlab_worker_claimed_total` e `orderlab_worker_errors_total`. Na Variante C, essas métricas vêm do `notification-service`, que expõe o mesmo `info` em http://localhost:9093/actuator/info.
 
 Pelo Prometheus, confirme se cada alvo foi coletado com sucesso. A página http://localhost:9092/targets lista cada job com `Health: up`; a mesma informação vem pela API HTTP:
 
@@ -269,6 +291,14 @@ curl -s localhost:9090/actuator/info
 
 A variável informada no comando tem prioridade sobre o `.env`; sem ela, vale o `ORDERLAB_VARIANT` do `.env` (padrão `A`). Na Variante B, o log da API mostra `Notification worker started`. Tarefas `PENDING` deixadas pela B não são processadas pela A; para medições, recrie o ambiente (`--fresh` do pacote k6).
 
+Esses comandos trocam só entre A e B. A Variante C sobe com os dois arquivos do Compose (etapa 6) e deve ser encerrada também com os dois, antes de voltar para A ou B:
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.variante-c.yaml down
+```
+
+Sem isso, o `notification-service` continua no ar e processa tarefas junto com a API, o que invalida a medição.
+
 Depois de editar o arquivo montado do Prometheus:
 
 ```bash
@@ -314,12 +344,15 @@ Inicie também o simulador conforme seu README. No PowerShell, use `.\mvnw.cmd` 
 | `not a directory` em montagem | Conferir extensão `.yml`, caminho e tipo de arquivo com `ls -ld` |
 | Serviço `Exited` | Consultar `docker compose logs --tail=100 NOME_DO_SERVICO` |
 | Alvo Prometheus `DOWN` | Verificar logs, endpoint de métricas e endereço interno configurado |
-| API falha em banco novo | Conferir nos logs da API a aplicação das migrações Flyway `V1` a `V4` |
+| API falha em banco novo | Conferir nos logs da API a aplicação das migrações Flyway `V1` a `V4` (e `V5`, a partir da imagem `0.3.0`) |
 | Variante diferente da esperada | Conferir `ORDERLAB_VARIANT` no `environment` do Compose e em `docker compose exec orderlab printenv`; confirmar em `/actuator/info` |
+| `password authentication failed` no `notification-service` | Volume criado sem o usuário do serviço, ou senha alterada depois; recriar o ambiente da C com volume vazio (etapa 6) |
+| Tarefas paradas em `PENDING` na Variante C | Conferir se o `notification-service` está no ar e saudável, e seus logs |
+| `notification-service` no ar em A ou B | Encerrar com os dois arquivos do Compose ou com `docker compose down --remove-orphans` |
 
 ## Limites e próximos passos
 
-- Ampliar verificações automatizadas do fluxo e das transações para C; o build Docker não executa os testes (`./mvnw verify` executa, inclusive os de integração com Docker ativo).
+- Ampliar verificações automatizadas do fluxo e das transações para C; o build Docker não executa os testes (`./mvnw verify` executa, inclusive os de integração com Docker ativo). Os testes da C já estão no `notification-service` e no `VariantCApiTest`; falta o piloto de carga.
 - Fixar o protocolo da coleta oficial (aquecimento, taxas, duração, repetições) com base no piloto da Variante A.
 - Usar, na coleta oficial, um único commit e versões de imagem fixas para A, B e C.
 - Desenvolver B e C sem atribuir às falhas do banco compartilhado um isolamento que a extração não fornece.

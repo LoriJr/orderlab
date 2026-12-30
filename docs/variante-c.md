@@ -105,12 +105,17 @@ Os limites da API e do serviço, somados, são iguais ao limite da API na B:
 | Recurso | B (API) | C: API | C: serviço | C: total |
 | --- | --- | --- | --- | --- |
 | CPU | 1,0 | 0,5 | 0,5 | 1,0 |
-| Memória do contêiner | 1024 MiB | 640 MiB | 384 MiB | 1024 MiB |
+| Memória do contêiner | 1024 MiB | 576 MiB | 448 MiB | 1024 MiB |
 | Heap máximo | 512 MiB | 320 MiB | 192 MiB | 512 MiB |
 | Conexões com o banco | 10 | 5 | 5 | 10 |
 
 A divisão é um ponto de partida. Se o piloto mostrar falta de memória em um dos lados, muda-se a
 divisão, e não o total. Depois do piloto, ela fica congelada.
+
+A primeira divisão era de 640 + 384 MiB. Em 30/12/2026 passou a 576 + 448 MiB, porque o serviço chegou
+a 326,5 MiB (85% do limite) na fumaça a 10 req/s, enquanto a API usou 322,8 MiB (50%). O heap de cada
+processo não mudou: sobram 256 MiB fora do heap em cada um. As rodadas anteriores a essa data usaram
+a primeira divisão.
 
 ## 6. Como executar
 

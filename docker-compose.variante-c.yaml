@@ -21,8 +21,8 @@ services:
     image: loujrdocker/orderlab-app:0.3.0
 
     cpus: "0.5"
-    mem_limit: 640m
-    memswap_limit: 640m
+    mem_limit: 576m
+    memswap_limit: 576m
 
     environment:
       ORDERLAB_VARIANT: C
@@ -50,8 +50,8 @@ services:
     container_name: notification-service
 
     cpus: "0.5"
-    mem_limit: 384m
-    memswap_limit: 384m
+    mem_limit: 448m
+    memswap_limit: 448m
 
 #    build:
 #      context: .

@@ -19,7 +19,7 @@ O experimento compara três organizações de processamento da notificação de 
 | --- | --- | --- |
 | **A** | Monólito com tentativa **síncrona** no caminho da requisição | Implementada |
 | **B** | Processamento **assíncrono no mesmo processo** | Implementada |
-| **C** | Processamento em **serviço separado** (worker) | Planejada |
+| **C** | Processamento em **serviço separado** (worker) | Implementada |
 
 O ponto-chave: **o "o quê" não muda** — a notificação sempre sai, a tarefa sempre termina em
 `COMPLETED`/`FAILED` e o efeito é equivalente. **O que muda é o "como" e o "quando"** do
@@ -88,8 +88,12 @@ public class BackgroundNotificationDispatcher implements NotificationDispatcher 
 | Variante | Implementação do dispatcher | Seleção |
 | --- | --- | --- |
 | A | `SynchronousNotificationDispatcher` | `havingValue = "A"`, `matchIfMissing = true` |
-| B | `BackgroundNotificationDispatcher`, com o `NotificationWorker` no mesmo processo | `havingValue = "B"` (nos dois) |
-| C (planejada) | dispatcher que delega a serviço separado | `havingValue = "C"` |
+| B | `BackgroundNotificationDispatcher`, com o `NotificationWorker` no mesmo processo | `havingValue = "B"` |
+| C | `ExternalNotificationDispatcher`, com o `NotificationWorker` no `notification-service` | `havingValue = "C"` |
+
+O `NotificationWorker` tem condição própria: liga com `orderlab.variant=B` ou com
+`orderlab.role=notification-service`, propriedade que só existe no `application.yaml` do serviço.
+Assim, na C, a API nunca liga um segundo worker.
 
 **Benefício central:** trocar de variante é **mudança de configuração**, não de código. É o
 princípio **Aberto-Fechado (Open/Closed — OCP)** do SOLID: o módulo de criação de pedidos
@@ -119,6 +123,16 @@ O `OrderService` não foi alterado para receber a B, o que confirma na prática 
 Aberto-Fechado descrito acima. A migration V4 acrescentou `next_attempt_at` e um índice parcial
 para a busca do worker.
 
+### Variante C — estado atual
+
+Na Variante C, `dispatch(taskId)` também **não processa nada**. A diferença em relação à B é **onde**
+o worker executa: o mesmo `NotificationWorker` roda em outro processo, o `notification-service`. Não há
+chamada direta entre a API e o serviço; a linha `PENDING` no banco continua sendo o único canal.
+
+O `OrderService` também não foi alterado para receber a C. O banco é compartilhado, e o serviço usa um
+usuário restrito, com permissões concedidas pela migration V5. Módulos, recursos, execução e requisitos
+estão em [`variante-c.md`](variante-c.md).
+
 ## 4. Contrato exigido de qualquer variante (para manter equivalência)
 
 Para que os testes de equivalência funcionem "iguais" entre A/B/C, toda implementação de
@@ -128,7 +142,7 @@ Para que os testes de equivalência funcionem "iguais" entre A/B/C, toda impleme
    **confirmada antes** do despacho.
 2. Conduzir a tarefa a um **estado terminal** (`COMPLETED`/`FAILED`) reutilizando
    `NotificationService` / `NotificationTaskService`. Na A, isso ocorre dentro do próprio
-   `dispatch`; na B, quem conduz é o `NotificationWorker`, depois do retorno do `dispatch`.
+   `dispatch`; na B e na C, quem conduz é o `NotificationWorker`, depois do retorno do `dispatch`.
 3. **Não alterar o resultado final** — o único ponto de divergência permitido é o
    **momento** da conclusão.
 
@@ -142,15 +156,20 @@ infraestrutura de teste é:
 | --- | --- | --- |
 | `OrderlabPostgresContainer` | Contêiner **singleton** `postgres:18` compartilhado (mesmo motor do `docker-compose`), iniciado uma vez por JVM | **Não** — é só o banco |
 | `PostgresTestbase` | Base que injeta via `@DynamicPropertySource`: datasource do contêiner, **Flyway habilitado**, `ddl-auto=validate`, dialeto PostgreSQL | **Não** — cada classe de teste define a sua; sem definição, vale **A** |
-| `PostgresMigrationsTest` | Prova que as migrations V1–V4 produzem schema **compatível com as entidades** (`validate`) e aceitam escrita/leitura sobre Postgres real | **Não** — variante-agnóstico |
+| `PostgresMigrationsTest` | Prova que as migrations V1–V5 produzem schema **compatível com as entidades** (`validate`) e aceitam escrita/leitura sobre Postgres real | **Não** — variante-agnóstico |
 | `VariantAFunctionalEquivalenceTest` | Percorre os cenários do simulador e afirma o **estado final** da tarefa | **Sim** — é sobre o dispatcher |
 | `VariantBFunctionalEquivalenceTest` | Percorre os **mesmos cenários** com `orderlab.variant=B`, aguardando o estado final | **Sim** — é sobre o dispatcher e o worker |
 | `NotificationWorkerIntegrationTest` | Verifica as garantias da B: resposta antes da notificação, nova tentativa, recuperação de tarefa interrompida e envio único | **Sim** — só B |
+| `VariantCApiTest` | Verifica a API com `orderlab.variant=C`: a tarefa fica `PENDING` e não há worker no processo | **Sim** — só C |
+| `VariantCFunctionalEquivalenceTest` | Percorre os **mesmos cenários** no `notification-service`, aguardando o estado final | **Sim** — é sobre o worker no serviço |
+
+Os testes da C no `notification-service` usam uma base própria (`NotificationServiceTestbase`), que
+conecta com o usuário restrito. A lista completa, por requisito, está em [`variante-c.md`](variante-c.md).
 
 ### 5.1 `PostgresMigrationsTest` — vale para A, B e C
 
 Como schema e migrations **não dependem** do dispatcher, este teste **não muda** entre as
-variantes. Isso se confirmou na B: a migration V4 entrou sem alterar o teste. Ele é a garantia de que o banco compartilhado (planejado até para C)
+variantes. Isso se confirmou na B: a migration V4 entrou sem alterar o teste. Na C, a V5 também. Ele é a garantia de que o banco compartilhado (usado também na C)
 continua compatível com as entidades em qualquer variante.
 
 ### 5.2 Testando cada variante (regra prática)
@@ -158,7 +177,7 @@ continua compatível com as entidades em qualquer variante.
 Como `@ConditionalOnProperty` é resolvido **na subida do contexto Spring**, a variante é
 definida **por contexto**, não por invocação de um `@ParameterizedTest`. Para exercitar B/C:
 
-- subir um **contexto com a variante desejada**. Os testes da B usam
+- subir um **contexto com a variante desejada**. Os testes da B, por exemplo, usam
   `@TestPropertySource(properties = "orderlab.variant=B")`, com esperas curtas entre tentativas
   para não aguardar os tempos do protocolo. Como o contêiner é singleton, o
   **mesmo PostgreSQL é reaproveitado** entre contextos.
@@ -171,33 +190,39 @@ definida **por contexto**, não por invocação de um `@ParameterizedTest`. Para
 
 > Estratégia adotada: em vez de extrair uma base comum (`FunctionalEquivalenceTestBase`), a B
 > ganhou uma classe própria no mesmo formato da A. Assim o teste da A ficou **intocado** e as duas
-> percorrem o mesmo eixo de cenários (`SUCCESS`, `HTTP_FAILURE`, `UNREACHABLE`). A C pode seguir
-> o mesmo caminho.
+> percorrem o mesmo eixo de cenários (`SUCCESS`, `HTTP_FAILURE`, `UNREACHABLE`). A C seguiu
+> o mesmo caminho, com a sua classe no `notification-service`.
 
 ### 5.3 Execução
 
 ```bash
-# Testes de integração (Postgres real via Testcontainers)
-./mvnw -Dtest=PostgresMigrationsTest,VariantAFunctionalEquivalenceTest,VariantBFunctionalEquivalenceTest,NotificationWorkerIntegrationTest verify
+# Todos os testes, nos três módulos
+./mvnw verify
+
+# Só os testes de integração citados acima (Postgres real via Testcontainers)
+./mvnw -Dtest=PostgresMigrationsTest,VariantAFunctionalEquivalenceTest,VariantBFunctionalEquivalenceTest,NotificationWorkerIntegrationTest,VariantCApiTest,VariantCFunctionalEquivalenceTest \
+  -Dsurefire.failIfNoSpecifiedTests=false verify
 ```
 
-Em **Linux/WSL**, o perfil Maven `disable-ryuk-on-linux` (em `pom.xml`) cuida de dois pontos do
-Testcontainers: desativa o **Ryuk** (a limpeza fica a cargo do shutdown hook da JVM sobre o
-contêiner singleton) e força `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` (evita o mismatch
-`::1` vs `127.0.0.1` na resolução de `localhost`). Em Windows nativo com Docker Desktop esse
-perfil não é ativado.
+`-Dsurefire.failIfNoSpecifiedTests=false` é necessário porque nem todo módulo tem as classes
+listadas; sem ele, o Maven para no primeiro módulo sem nenhuma delas.
+
+Os testes de integração exigem o Docker ativo no **mesmo ambiente** em que o Maven roda; sem Docker, eles
+são **pulados**, e não reprovados. O projeto usa a configuração padrão do Testcontainers, sem perfil Maven
+nem variável própria: o **Ryuk**, contêiner auxiliar do Testcontainers, remove os contêineres de teste ao
+fim da execução. Os 116 testes passaram assim no WSL2 em 28/12/2026, sem nenhum pulado.
 
 ## 6. Limitações a registrar (transparência para o estudo)
 
 - **Variante C é mudança de topologia, não só de Strategy.** Na ponta da API, o Strategy cobre
-  o despacho (publicar/outbox), mas a extração em microsserviço traz deployable separado,
-  transporte/broker, confiabilidade distribuída e observabilidade trans-processo — que a
+  o despacho (a tarefa `PENDING` no banco, sem broker), mas a extração em microsserviço traz deployable
+  separado, confiabilidade distribuída e observabilidade trans-processo — que a
   interface **não resolve sozinha**. Para B/C, os recursos de CPU/memória e a concorrência
   devem ser mantidos **equivalentes** na comparação.
 - **A equivalência vale para condições estáveis do simulador.** Se a falha for temporária, a A
-  termina em `FAILED` na única tentativa, enquanto a B tenta de novo e pode terminar em
+  termina em `FAILED` na única tentativa, enquanto B e C tentam de novo e podem terminar em
   `COMPLETED`. Essa diferença vem das novas tentativas e deve ser relatada como tal.
-- **Envio único não é garantido só pela B.** Uma tarefa recuperada pode ser enviada outra vez; quem
+- **Envio único não é garantido só por B e C.** Uma tarefa recuperada pode ser enviada outra vez; quem
   descarta a repetição é o simulador, pela chave de idempotência (id da tarefa) mantida em memória.
 - **O contrato `dispatch(Long taskId)` pressupõe reidratação pelo `id`** (banco compartilhado /
   outbox). Uma Variante C com **banco próprio** exigiria enriquecer a mensagem com o *payload*.
@@ -211,6 +236,9 @@ perfil não é ativado.
 - Javadoc de `com.viratech.dispatch.NotificationDispatcher` — contrato e topologia por variante.
 - `orderlab-api/src/test/java/com/viratech/integration/` — `OrderlabPostgresContainer`, `PostgresTestbase`,
   `PostgresMigrationsTest`, `VariantAFunctionalEquivalenceTest`,
-  `VariantBFunctionalEquivalenceTest`, `NotificationWorkerIntegrationTest`.
-- `orderlab-core/src/main/java/com/viratech/worker/` — `NotificationWorker` e `NotificationTaskClaimer` (Variante B).
+  `VariantBFunctionalEquivalenceTest`, `NotificationWorkerIntegrationTest`, `VariantCApiTest`.
+- `notification-service/src/test/java/com/viratech/integration/` — `NotificationServiceTestbase`,
+  `VariantCFunctionalEquivalenceTest` e os demais testes da C.
+- `orderlab-core/src/main/java/com/viratech/worker/` — `NotificationWorker` e `NotificationTaskClaimer` (Variantes B e C).
+- [`variante-c.md`](variante-c.md) — recursos, execução, comportamento em falhas e requisitos da C.
 - Piloto de carga (k6) A/B/C — protocolo de coleta de desempenho do estudo.
